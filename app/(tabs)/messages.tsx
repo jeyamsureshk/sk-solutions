@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Text,
   TouchableOpacity,
@@ -10,7 +10,6 @@ import {
 import { Search } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback } from 'react';
 import { useOperators } from '@/hooks/useOperators';
 import { useProfiles } from '@/hooks/useProfiles';
 import { useUnreadCounts } from '@/hooks/useUnreadCounts';
@@ -28,6 +27,16 @@ export default function MessagesIndex() {
   const { lastMessages, refetch: refetchLastMessages } = useLastMessages(currentUserId || undefined);
 
   const [searchQuery, setSearchQuery] = useState('');
+  
+  // Ticking state to force live evaluation of "Online" status
+  const [now, setNow] = useState(new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(new Date());
+    }, 60000); // 1 minute
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const fetchUser = async () => {
@@ -64,7 +73,7 @@ export default function MessagesIndex() {
     const lastTimeA = profileA ? lastMessages[profileA.id]?.created_at || '' : '';
     const lastTimeB = profileB ? lastMessages[profileB.id]?.created_at || '' : '';
 
-    // ✅ If both have last message times, sort descending (latest first)
+    // If both have last message times, sort descending (latest first)
     if (lastTimeA && lastTimeB) {
       return new Date(lastTimeB).getTime() - new Date(lastTimeA).getTime();
     }
@@ -76,8 +85,6 @@ export default function MessagesIndex() {
     // Fallback: sort by name
     return a.name.localeCompare(b.name);
   });
-
-
 
   const handlePress = (opEmail: string) => {
     const profile = profiles.find(p => p.email === opEmail);
@@ -109,6 +116,12 @@ export default function MessagesIndex() {
           const unreadCount = profile ? unreadCounts[profile.id] || 0 : 0;
           const lastMessage = profile ? lastMessages[profile.id]?.content || '' : '';
           const lastTime = profile ? lastMessages[profile.id]?.created_at || '' : '';
+          
+          // Check if the user is online (last_seen within 75,000ms / 1 min 15s)
+          // *Note: Ensure your useProfiles hook fetches the 'last_seen' column
+          const isOnline = profile?.last_seen 
+            ? (now.getTime() - new Date(profile.last_seen).getTime() <= 75000) 
+            : false;
 
           return (
             <TouchableOpacity
@@ -123,9 +136,13 @@ export default function MessagesIndex() {
 
               <View style={styles.textContainer}>
                 <View style={styles.nameRow}>
-                  <Text style={[styles.memberName, unreadCount > 0 && styles.unreadName]} numberOfLines={1}>
-                    {op.name}
-                  </Text>
+                  <View style={styles.nameAndDotContainer}>
+                    <Text style={[styles.memberName, unreadCount > 0 && styles.unreadName]} numberOfLines={1}>
+                      {op.name}
+                    </Text>
+                    {isOnline && <View style={styles.onlineDot} />}
+                  </View>
+                  
                   {lastTime !== '' && (
                     <Text style={[styles.timeText, unreadCount > 0 && styles.unreadTime]}>
                       {formatTime(lastTime)}
@@ -204,9 +221,32 @@ const styles = StyleSheet.create({
   },
 
   textContainer: { flex: 1 },
-  nameRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  memberName: { flex: 1, fontSize: 16, fontWeight: '500', color: '#111b21' },
+  nameRow: { 
+    flexDirection: 'row', 
+    justifyContent: 'space-between', 
+    alignItems: 'center', 
+  },
+  nameAndDotContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    marginRight: 8,
+  },
+  memberName: { 
+    fontSize: 16, 
+    fontWeight: '500', 
+    color: '#111b21',
+    flexShrink: 1, // allows text to shrink with ellipses if name is too long, leaving room for dot
+  },
   unreadName: { fontWeight: '700' },
+  onlineDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#25d366', // WhatsApp green
+    marginLeft: 6,
+    marginTop: 2,
+  },
   previewRow: { flexDirection: 'row', alignItems: 'center', marginTop: 5 },
   lastMessage: { flex: 1, fontSize: 14, color: '#667781' },
   timeText: { fontSize: 11, color: '#667781', marginLeft: 8 },
@@ -223,4 +263,3 @@ const styles = StyleSheet.create({
   },
   badgeText: { color: '#ffffff', fontSize: 11, fontWeight: '700' },
 });
-

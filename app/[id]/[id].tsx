@@ -92,6 +92,11 @@ export default function ChatScreen() {
   
   // Ticking state for live relative time
   const [now, setNow] = useState(new Date());
+
+  // Typing states
+  const [isTyping, setIsTyping] = useState(false);
+  const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const lastTypingSentTime = useRef<number>(0);
   
   const [background, setBackground] = useState<BackgroundOption>({ 
     type: 'doodle' 
@@ -230,7 +235,6 @@ export default function ChatScreen() {
     const myPresenceInterval = setInterval(updateMyPresence, 60000); // Check and update every 1 minute
     const partnerPresenceInterval = setInterval(checkPartnerPresence, 30000);
 
-    // FIX FOR CRASH: Ensure channel name is unique and old ones are cleaned up first
     const presenceChannelName = `presence-${partnerId}`;
     const existingPresenceChannel = supabase.getChannels().find(c => c.topic === `realtime:${presenceChannelName}`);
     if (existingPresenceChannel) {
@@ -258,6 +262,7 @@ export default function ChatScreen() {
       supabase.removeChannel(profileChannel);
     };
   }, [currentUserId, partnerId]);
+
   useEffect(() => {
     let isActive = true;
     let channel: ReturnType<typeof supabase.channel> | null = null;
@@ -312,7 +317,23 @@ export default function ChatScreen() {
       setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 100);
 
       channel = supabase
-        .channel(channelName)
+        .channel(channelName, {
+          config: { broadcast: { self: false } }
+        })
+        .on(
+          'broadcast',
+          { event: 'typing' },
+          (payload) => {
+            if (payload.payload.userId === partnerId) {
+              setIsTyping(payload.payload.isTyping);
+              
+              if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+              if (payload.payload.isTyping) {
+                typingTimeoutRef.current = setTimeout(() => setIsTyping(false), 3000);
+              }
+            }
+          }
+        )
         .on(
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'messages' },
@@ -381,7 +402,25 @@ export default function ChatScreen() {
     };
   }, [partnerId]);
 
-   const handleSend = async () => {
+  const handleTextChange = (newText: string) => {
+    setText(newText);
+    
+    if (!currentUserId || !channelRef.current) return;
+
+    const nowTime = Date.now();
+    // Only send a broadcast a maximum of once every 2 seconds while typing
+    if (nowTime - lastTypingSentTime.current > 2000) {
+      lastTypingSentTime.current = nowTime;
+      
+      channelRef.current.send({
+        type: 'broadcast',
+        event: 'typing',
+        payload: { isTyping: newText.length > 0, userId: currentUserId },
+      }).catch(console.error);
+    }
+  };
+
+  const handleSend = async () => {
     const messageText = text.trim();
     if (!currentUserId || !partnerId || !messageText) return;
 
@@ -545,8 +584,16 @@ export default function ChatScreen() {
             <Ionicons name="arrow-back" size={24} color="#fff" />
           </TouchableOpacity>
           <View style={styles.headerTitleContainer}>
-            <Text style={styles.headerTitle}>{partnerName}</Text>
-            <Text style={styles.headerSubtitle}>{isOnline ? 'Online' : formatLastSeen(lastSeen, now)}</Text>
+            <View style={styles.headerNameRow}>
+              <Text style={styles.headerTitle}>{partnerName}</Text>
+            </View>
+            <View style={styles.headerNameRow}>
+            <Text style={styles.headerSubtitle}>
+              {isTyping ? 'typing...' : isOnline ? 'Online' : formatLastSeen(lastSeen, now)}
+            </Text>
+              {/* Green dot shown if user is online */}
+              {isOnline && <View style={styles.onlineDot} />}
+            </View>
           </View>
           {selectedIds.length > 0 ? (
             <TouchableOpacity onPress={handleDeleteSelected} style={styles.headerButton}>
@@ -603,7 +650,7 @@ export default function ChatScreen() {
             <TextInput
               style={styles.textInput}
               value={text}
-              onChangeText={setText}
+              onChangeText={handleTextChange}
               placeholder="Message"
               placeholderTextColor="#8696a0"
               multiline
@@ -716,10 +763,21 @@ const styles = StyleSheet.create({
     flex: 1,
     marginLeft: 5,
   },
+  headerNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   headerTitle: {
     fontSize: 19,
     fontWeight: '600',
     color: '#fff',
+  },
+  onlineDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#4ade80',
+    marginLeft: 6,
   },
   headerSubtitle: {
     fontSize: 13,
@@ -730,7 +788,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingTop: 10,
   },
-dateSeparator: {
+ dateSeparator: {
     alignSelf: 'center',
     backgroundColor: 'rgba(255,255,255,1)',
     borderRadius: 8,

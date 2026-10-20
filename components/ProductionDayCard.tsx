@@ -10,7 +10,7 @@ import {
   Alert,
 } from 'react-native';
 import { ProductionRecord } from '@/types/database';
-import { Edit2, Trash2, Share2,CheckCheck, Check } from 'lucide-react-native';
+import { Edit2, Trash2, Share2, CheckCheck, Check, Pencil, BadgeCheck } from 'lucide-react-native';
 import { supabase } from '@/lib/supabase';
 
 // --- New Imports for Sharing ---
@@ -583,37 +583,52 @@ const renderRemarksAndMetrics = (record: ProductionRecord) => {
                           </View>
 
 {/* ACTUAL */}
-                          <View style={[styles.cell, styles.subCellQty]}>
-                            <View style={{ width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-                              <Text
-                                style={[
-                                  styles.tdTextNumber,
-                                  {
-                                    color: itemActualColor, 
-                                    fontWeight: '700',
-                                    textAlign: 'center',
-                                  },
-                                ]}
-                              >
-                                {meta.quantity ?? '-'}
-                              </Text>
+<View style={[styles.cell, styles.subCellQty]}>
+  <View style={{ width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
+    <Text
+      style={[
+        styles.tdTextNumber,
+        {
+          color: itemActualColor, 
+          fontWeight: '700',
+          textAlign: 'center',
+        },
+      ]}
+    >
+      {meta.quantity ?? '-'}
+    </Text>
 
-                              {/* ✨ Tick mark absolutely positioned so it doesn't push the text off-center */}
-                              {showTick && (
-                                <View style={{ position: 'absolute', right: -5 }}>
-                                  <Check size={13} color="#34B7F1" strokeWidth={3} />
-                                </View>
-                              )}
-                            </View>
+    {/* ✨ Verified Badge with a subtle drop shadow */}
+    {showTick && (
+      <View style={{ 
+        position: 'absolute', 
+        right: -4,
+        backgroundColor: 'transparent', // Required for Android elevation to cast a shadow
+        borderRadius: 7,            // Half of the icon size (14) to make the shadow circular
+        shadowColor: '#bfb',        // Standard dark shadow
+        shadowOffset: { width: 0, height: 1.5 },
+        shadowOpacity: 0.25,
+        shadowRadius: 2,
+        elevation: 5,               // Android shadow
+      }}>
+        <Check 
+          size={14} 
+          color="#128877" 
+          strokeWidth={3} 
+          fill="transparent" 
+        />
+      </View>
+    )}
+  </View>
 
-                            {!!meta.actual_estimated_time && (
-                              <Text style={styles.estimateActualText}>
-                                {formatEstimatedTime(
-                                  meta.actual_estimated_time
-                                )}
-                              </Text>
-                            )}
-                          </View>
+  {!!meta.actual_estimated_time && (
+    <Text style={styles.estimateActualText}>
+      {formatEstimatedTime(
+        meta.actual_estimated_time
+      )}
+    </Text>
+  )}
+</View>
 
                         </View>
                       );
