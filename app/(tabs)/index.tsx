@@ -9,16 +9,16 @@ import {
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import io, { Socket } from 'socket.io-client';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view'; // 🔥 IMPORTED HERE
+import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 
 import SummaryCard from '@/components/SummaryCard';
-// Import your custom modal
 import EfficiencyAlertModal, { EfficiencyAlertTeamRow } from '@/components/EfficiencyAlertModal'; 
 
 import { useSummaryData } from '@/hooks/useSummaryData';
 import { useChartData } from '@/hooks/useChartData';
 import { useOverallTrend } from '@/hooks/useOverallTrend';
 import { PeriodType, SelectedDate, TeamSummary } from '@/types/summary';
+import { supabase } from '@/lib/supabase'; // 🔥 IMPORTED SUPABASE
 
 const EFFICIENCY_ALERT_DELAY_MS = 5000;
 
@@ -26,6 +26,9 @@ export default function DashboardScreen() {
   const [selectedPeriod, setSelectedPeriod] = useState<PeriodType>('day');
   const [selectedDate, setSelectedDate] = useState<SelectedDate>(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
+  
+  // 🔥 NEW: Realtime trigger state
+  const [refreshKey, setRefreshKey] = useState(0);
 
   // --- Modal State ---
   const [modalVisible, setModalVisible] = useState(false);
@@ -39,13 +42,14 @@ export default function DashboardScreen() {
   const efficiencySigRef = useRef<string | null>(null);
   const efficiencyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { data, loading: summaryLoading } = useSummaryData(selectedDate, selectedPeriod);
-  const { data: teamTrend, loading: teamLoading } = useChartData(selectedDate, selectedPeriod);
-  const { data: overallTrend, loading: overallLoading } = useOverallTrend(selectedDate, selectedPeriod);
+  // 🔥 UPDATED: Pass refreshKey to your custom hooks
+  const { data, loading: summaryLoading } = useSummaryData(selectedDate, selectedPeriod, refreshKey);
+  const { data: teamTrend, loading: teamLoading } = useChartData(selectedDate, selectedPeriod, refreshKey);
+  const { data: overallTrend, loading: overallLoading } = useOverallTrend(selectedDate, selectedPeriod, refreshKey);
 
   const lowEfficiencyTeams = useMemo(
-    () => data.teamSummaries.filter((t: TeamSummary) => t.efficiency < 75),
-    [data.teamSummaries]
+    () => data?.teamSummaries?.filter((t: TeamSummary) => t.efficiency < 75) || [],
+    [data?.teamSummaries]
   );
 
   // Watch for efficiency drops (3-second debounce)
@@ -68,7 +72,6 @@ export default function DashboardScreen() {
     efficiencyTimerRef.current = setTimeout(() => {
       efficiencySigRef.current = sig;
       
-      // Trigger Custom Modal instead of Alert.alert
       setModalData({
         title: 'Efficiency Alert',
         teams: snapshot,
@@ -80,7 +83,30 @@ export default function DashboardScreen() {
     return () => { if (efficiencyTimerRef.current) clearTimeout(efficiencyTimerRef.current); };
   }, [summaryLoading, lowEfficiencyTeams, selectedPeriod, selectedDate]);
 
-  // Realtime Socket Listener
+  // 🔥 NEW: Supabase Realtime Listener
+  useEffect(() => {
+    const channel = supabase
+      .channel('dashboard_production_updates')
+      .on(
+        'postgres_changes',
+        {
+          event: '*', // Listens to INSERT, UPDATE, and DELETE
+          schema: 'public',
+          table: 'production_records',
+        },
+        () => {
+          console.log('Realtime change detected in DB. Refreshing dashboard...');
+          setRefreshKey(prev => prev + 1); // Triggers re-fetch in hooks
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  // Node.js Socket Listener for Custom Alerts
   useEffect(() => {
     socketRef.current = io('http://10.88.164.98:3000', { transports: ['websocket'] });
     
@@ -89,7 +115,7 @@ export default function DashboardScreen() {
       
       setModalData({
         title: 'Realtime Alert',
-        teams: [], // Sockets usually send a generic string message
+        teams: [], 
         message: msg
       });
       setModalVisible(true);
@@ -112,16 +138,13 @@ export default function DashboardScreen() {
 
   return (
     <View style={styles.container}>
-      {/* CUSTOM MODAL COMPONENT 
-          This sits at the root level of the screen
-      */}
-     {/* <EfficiencyAlertModal
+      {/* <EfficiencyAlertModal
         visible={modalVisible}
         onDismiss={() => setModalVisible(false)}
         title={modalData.title}
         teams={modalData.teams}
         message={modalData.message}
-      />*/}
+      /> */}
 
       <View style={styles.headerRow}>
         <TouchableOpacity style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
@@ -153,7 +176,6 @@ export default function DashboardScreen() {
         ))}
       </View>
 
-      {/* 🔥 REPLACED ScrollView WITH KeyboardAwareScrollView */}
       <KeyboardAwareScrollView 
         style={styles.scrollView} 
         contentContainerStyle={styles.scrollContent}

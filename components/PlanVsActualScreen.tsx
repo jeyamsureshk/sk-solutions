@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState, useEffect, memo } from 'react';
 import {
   View,
   Text,
@@ -6,14 +6,13 @@ import {
   TextInput,
   TouchableOpacity,
 } from 'react-native';
-
 import Icon from 'react-native-vector-icons/MaterialIcons';
 
 interface ModelSummary {
   model: string;
   totalQuantity: number;
   recordCount: number;
-  totalTarget?: number; // Fetched from production_records jsonb array
+  totalTarget?: number;
 }
 
 interface TeamSummary {
@@ -37,6 +36,145 @@ interface Props {
   formatDateDisplay: (date: Date) => string;
 }
 
+// --- EXTRACTED ROW COMPONENT ---
+// Wrapped in React.memo to prevent re-rendering all rows when only one changes
+const ModelRow = memo(({
+  model,
+  modelIndex,
+  planTarget,
+  currentPlan,
+  actual,
+  period,
+  updatePlan,
+  setEtaPickerModel,
+  formatEtaDate
+}: {
+  model: ModelSummary;
+  modelIndex: number;
+  planTarget: number;
+  currentPlan: any;
+  actual: number;
+  period: string;
+  updatePlan: (model: string, field: string, value: any) => void;
+  setEtaPickerModel: (value: string | null) => void;
+  formatEtaDate: (date?: string) => string;
+}) => {
+  const key = model.model;
+  
+  const activePlanTarget = currentPlan?.plan_qty !== undefined && currentPlan?.plan_qty !== null 
+    ? currentPlan.plan_qty 
+    : planTarget;
+
+  const isCompleted = activePlanTarget > 0 && actual >= activePlanTarget;
+  const defaultRemark = currentPlan?.remarks || (isCompleted ? 'Completed' : '');
+  const placeholderText = isCompleted ? 'Completed' : 'Remarks';
+
+  // --- LOCAL STATE FOR SMOOTH TYPING ---
+  // We hold the text locally while typing and only push to the parent on blur/end editing
+  const [localQty, setLocalQty] = useState(activePlanTarget > 0 ? String(activePlanTarget) : '');
+  const [localRemarks, setLocalRemarks] = useState(defaultRemark);
+
+  // Sync local state if parent state changes from outside (e.g., date change)
+  useEffect(() => {
+    setLocalQty(activePlanTarget > 0 ? String(activePlanTarget) : '');
+    setLocalRemarks(defaultRemark);
+  }, [activePlanTarget, defaultRemark]);
+
+  const handleQtyCommit = () => {
+    const newValue = localQty === '' ? 0 : parseInt(localQty.replace(/[^0-9]/g, '')) || 0;
+    if (newValue !== activePlanTarget) {
+      updatePlan(key, 'plan_qty', newValue);
+    }
+  };
+
+  const handleRemarksCommit = () => {
+    if (localRemarks !== currentPlan?.remarks) {
+      updatePlan(key, 'remarks', localRemarks);
+    }
+  };
+
+  return (
+    <View style={styles.modelItem}>
+      <Text style={[styles.tableCell, { flex: 0.5 }]}>{modelIndex + 1}</Text>
+      
+      <Text style={[styles.modelNameCell, { flex: 1.4 }]} numberOfLines={2}>
+        {model.model}
+      </Text>
+
+      {/* PLAN QUANTITY */}
+      <View style={[styles.tableCell, { flex: 0.6 }]}>
+        {period === 'day' ? (
+          <TextInput
+            style={styles.tableInput}
+            keyboardType="numeric"
+            value={localQty}
+            onChangeText={setLocalQty}
+            onEndEditing={handleQtyCommit}
+            placeholder={planTarget > 0 ? String(planTarget) : "0"}
+            placeholderTextColor="#9ca3af"
+            selectTextOnFocus
+          />
+        ) : (
+          <Text style={styles.tableCell}>{activePlanTarget.toLocaleString()}</Text>
+        )}
+      </View>
+
+      {/* ACTUAL QUANTITY */}
+      <Text style={[styles.tableCell, { flex: 0.6 }]}>
+        {actual.toLocaleString()}
+      </Text>
+
+      {/* REMARKS */}
+      <View style={[styles.tableCell, { flex: 1.9 }]}>
+        {period === 'day' ? (
+          <TextInput
+            style={[styles.tableInput, { fontSize: 8.5, minHeight: 24 }]}
+            value={localRemarks}
+            onChangeText={setLocalRemarks}
+            onEndEditing={handleRemarksCommit}
+            placeholder={placeholderText}
+            placeholderTextColor="#9ca3af"
+            multiline
+          />
+        ) : (
+          <Text style={{ fontSize: 8.5 }}>{defaultRemark || '-'}</Text>
+        )}
+      </View>
+
+      {/* ETA */}
+      <View style={[styles.tableCell, { flex: 0.6, flexDirection: 'row', justifyContent: 'center', alignItems: 'center' }]}>
+        {period === 'day' ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <TouchableOpacity onPress={() => setEtaPickerModel(key)}>
+              <Text style={[styles.tableInput, { color: currentPlan?.eta ? '#374151' : '#9ca3af', fontSize: 8.5 }]}>
+                {formatEtaDate(currentPlan?.eta) || '- - - -'}
+              </Text>
+            </TouchableOpacity>
+
+            {currentPlan?.eta ? (
+              <TouchableOpacity onPress={() => updatePlan(key, 'eta', '')} style={{ marginLeft: 2 }}>
+                <Icon name="close" size={10} color="#EF4444" />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : (
+          <Text style={{ fontSize: 10 }}>{formatEtaDate(currentPlan?.eta) || '-'}</Text>
+        )}
+      </View>
+    </View>
+  );
+}, (prevProps, nextProps) => {
+  // Only re-render if this specific row's data changed
+  return (
+    prevProps.currentPlan === nextProps.currentPlan &&
+    prevProps.actual === nextProps.actual &&
+    prevProps.period === nextProps.period &&
+    prevProps.modelIndex === nextProps.modelIndex
+  );
+});
+
+
+// --- MAIN COMPONENT ---
 export default function PlanVsActualScreen({
   teamSummary,
   selectedDate,
@@ -48,7 +186,18 @@ export default function PlanVsActualScreen({
   formatEtaDate,
   formatDateDisplay,
 }: Props) {
-  if (!teamSummary?.modelSummaries || teamSummary.modelSummaries.length === 0) {
+  
+  // Wrap the filtering and sorting in useMemo to prevent recalculating on every render
+  const sortedModels = useMemo(() => {
+    if (!teamSummary?.modelSummaries) return [];
+    
+    return teamSummary.modelSummaries
+      .filter((item) => item?.model && item?.totalQuantity !== null && item?.totalQuantity !== undefined)
+      .slice()
+      .sort((a, b) => a.model.localeCompare(b.model));
+  }, [teamSummary?.modelSummaries]);
+
+  if (sortedModels.length === 0) {
     return null;
   }
 
@@ -69,96 +218,27 @@ export default function PlanVsActualScreen({
         <Text style={[styles.headerText, { flex: 0.6 }]}>ETA</Text>
       </View>
 
-      {teamSummary.modelSummaries
-        .filter((item) => item?.model && item?.totalQuantity !== null && item?.totalQuantity !== undefined)
-        .slice()
-        .sort((a, b) => a.model.localeCompare(b.model))
-        .map((model, modelIndex) => {
-          const key = model.model;
+      {sortedModels.map((model, modelIndex) => {
+        const key = model.model;
+        const planTarget = model.totalTarget || 0; 
+        const currentPlan = planData[key] || { plan_qty: undefined, remarks: '', eta: '' };
+        const actual = Number(model.totalQuantity) || 0;
 
-          // Pulls the summed target from the production_records jsonb
-          const planTarget = model.totalTarget || 0; 
-
-          const currentPlan = planData[key] || { plan_qty: undefined, remarks: '', eta: '' };
-
-          // Use the user-edited plan quantity if it exists, otherwise fallback to the aggregated target
-          const activePlanTarget = currentPlan.plan_qty !== undefined && currentPlan.plan_qty !== null 
-            ? currentPlan.plan_qty 
-            : planTarget;
-
-          const actual = Number(model.totalQuantity) || 0;
-          const isCompleted = activePlanTarget > 0 && actual >= activePlanTarget;
-          const displayRemark = currentPlan.remarks || (isCompleted ? 'Completed' : '');
-          const placeholderText = isCompleted ? 'Completed' : 'Remarks';
-
-          return (
-            <View key={modelIndex} style={styles.modelItem}>
-              <Text style={[styles.tableCell, { flex: 0.5 }]}>{modelIndex + 1}</Text>
-              
-              <Text style={[styles.modelNameCell, { flex: 1.4 }]} numberOfLines={2}>
-                {model.model}
-              </Text>
-
-              {/* Editable Plan Quantity */}
-              <View style={[styles.tableCell, { flex: 0.6 }]}>
-                {period === 'day' ? (
-                  <TextInput
-                    style={styles.tableInput}
-                    keyboardType="numeric"
-                    value={activePlanTarget > 0 ? String(activePlanTarget) : ''}
-                    onChangeText={(text) => {
-                      const newValue = text === '' ? 0 : parseInt(text.replace(/[^0-9]/g, '')) || 0;
-                      updatePlan(key, 'plan_qty', newValue);
-                    }}
-                    placeholder={planTarget > 0 ? String(planTarget) : "0"}
-                    placeholderTextColor="#9ca3af"
-                  />
-                ) : (
-                  <Text style={styles.tableCell}>{activePlanTarget.toLocaleString()}</Text>
-                )}
-              </View>
-
-              <Text style={[styles.tableCell, { flex: 0.6 }]}>
-                {actual.toLocaleString()}
-              </Text>
-
-              <View style={[styles.tableCell, { flex: 1.9 }]}>
-                {period === 'day' ? (
-                  <TextInput
-                    style={[styles.tableInput, { fontSize: 8.5, minHeight: 24 }]}
-                    value={displayRemark}
-                    onChangeText={(text) => updatePlan(key, 'remarks', text)}
-                    placeholder={placeholderText}
-                    placeholderTextColor="#9ca3af"
-                    multiline
-                  />
-                ) : (
-                  <Text style={{ fontSize: 8.5 }}>{displayRemark || '-'}</Text>
-                )}
-              </View>
-
-              <View style={[styles.tableCell, { flex: 0.6, flexDirection: 'row', justifyContent: 'center', alignItems: 'center' }]}>
-                {period === 'day' ? (
-                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                    <TouchableOpacity onPress={() => setEtaPickerModel(key)}>
-                      <Text style={[styles.tableInput, { color: currentPlan.eta ? '#374151' : '#9ca3af', fontSize: 8.5 }]}>
-                        {formatEtaDate(currentPlan.eta) || '- - - -'}
-                      </Text>
-                    </TouchableOpacity>
-
-                    {currentPlan.eta ? (
-                      <TouchableOpacity onPress={() => updatePlan(key, 'eta', '')} style={{ marginLeft: 2 }}>
-                        <Icon name="close" size={10} color="#EF4444" />
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
-                ) : (
-                  <Text style={{ fontSize: 10 }}>{formatEtaDate(currentPlan.eta) || '-'}</Text>
-                )}
-              </View>
-            </View>
-          );
-        })}
+        return (
+          <ModelRow
+            key={key}
+            model={model}
+            modelIndex={modelIndex}
+            planTarget={planTarget}
+            currentPlan={currentPlan}
+            actual={actual}
+            period={period}
+            updatePlan={updatePlan}
+            setEtaPickerModel={setEtaPickerModel}
+            formatEtaDate={formatEtaDate}
+          />
+        );
+      })}
     </View>
   );
 }

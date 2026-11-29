@@ -3,6 +3,8 @@ import { useEffect, useState, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { View, ActivityIndicator, StyleSheet, AppState } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { scheduleProductionRecordReminders } from '@/services/productionRecordReminders';
+import { startMessageNotifications } from '@/services/messageNotifications';
 
 export default function RootLayout() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
@@ -69,6 +71,40 @@ export default function RootLayout() {
       clearInterval(interval);
     };
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      scheduleProductionRecordReminders().catch(error => {
+        console.error('Failed to schedule production record reminders:', error);
+      });
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    let cancelled = false;
+    let stopNotifications: (() => void) | undefined;
+
+    startMessageNotifications(partnerId => {
+      router.push(`/messages/${partnerId}`);
+    })
+      .then(stop => {
+        if (cancelled) {
+          stop();
+        } else {
+          stopNotifications = stop;
+        }
+      })
+      .catch(error => {
+        console.error('Failed to start message notifications:', error);
+      });
+
+    return () => {
+      cancelled = true;
+      stopNotifications?.();
+    };
+  }, [isAuthenticated, router]);
 
   useEffect(() => {
     if (isAuthenticated === null) return;

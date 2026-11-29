@@ -156,6 +156,10 @@ export default function TabLayout() {
             tabBarIcon: ({ size, color }) => <FileText size={size} color={color} />,
             headerRight: () => (
               <View style={{ flexDirection: 'row', marginRight: 16 }}>
+                <TouchableOpacity onPress={() => router.push('/MasterItems')} style={styles.headerBtn}>
+
+                  <Text style={styles.headerBtnText}>Master </Text>
+                </TouchableOpacity>
                 <TouchableOpacity onPress={() => router.push('/cycletimerecords')} style={styles.headerBtn}>
                   <Timer size={20} color="#ffffff" style={{ marginRight: 6 }} />
                   <Text style={styles.headerBtnText}>Cycle Time </Text>
