@@ -34,10 +34,47 @@ interface ModelEntry {
   target?: string;
   start_time?: string; 
   end_time?: string;   
+  break_split?: string; // Shows two separated ranges when a model crosses a break
   stages?: number | null;
   manual_start?: boolean; // Tracks if start time was manually picked
   manual_end?: boolean;   // Tracks if end time was manually picked
 }
+
+// Shift slots with planned break times (matched by hour)
+const SHIFT_SLOTS = [
+  { hour: 9, start: '08:30', end: '09:30', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 10, start: '09:30', end: '10:30', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 11, start: '10:30', end: '11:30', workingMinutes: 45, breakMinutes: 15, break_start: '10:30', break_end: '10:45' }, // Tea Break 15 Mins
+  { hour: 12, start: '11:30', end: '12:30', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 13, start: '12:30', end: '13:00', workingMinutes: 5, breakMinutes: 25, break_start: '12:30', break_end: '12:55' },  // Lunch Break 25 Mins
+  { hour: 14, start: '13:00', end: '14:00', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 15, start: '14:00', end: '15:00', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 16, start: '15:00', end: '16:00', workingMinutes: 45, breakMinutes: 15, break_start: '15:10', break_end: '15:25' }, // Tea Break 15 Mins
+  { hour: 17, start: '16:00', end: '17:00', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 18, start: '17:00', end: '18:00', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 19, start: '18:00', end: '19:00', workingMinutes: 50, breakMinutes: 10, break_start: '18:00', break_end: '18:10' }, // Tea Break 10 Mins
+  { hour: 20, start: '19:00', end: '20:00', workingMinutes: 60, breakMinutes: 0 },
+  { hour: 21, start: '20:00', end: '21:00', workingMinutes: 40, breakMinutes: 20, break_start: '20:00', break_end: '20:20' }, // Dinner Break 20 Mins
+  { hour: 22, start: '21:00', end: '22:00', workingMinutes: 60, breakMinutes: 0 },
+];
+
+const timeToMins = (t: string) => {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+};
+
+// HELPER: Get working minutes and break minutes for the selected hour
+const getSlotBreakInfo = (hourStr: string) => {
+  const hourNum = Math.floor(parseFloat(hourStr));
+  const matchedSlot = SHIFT_SLOTS.find((s) => s.hour === hourNum);
+  if (matchedSlot) {
+    return {
+      workingMinutes: matchedSlot.workingMinutes,
+      breakMinutes: matchedSlot.breakMinutes,
+    };
+  }
+  return { workingMinutes: 60, breakMinutes: 0 };
+};
 
 // HELPER: Calculate Effective UPH based on Manpower and Stages
 const getEffectiveUph = (uph: number | null | undefined, stages: number | null | undefined, manpower: string | number) => {
@@ -48,10 +85,19 @@ const getEffectiveUph = (uph: number | null | undefined, stages: number | null |
   return stages && stages > 0 ? Math.floor(u / s) * mp : u;
 };
 
-// HELPER: Calculates default start/end times based on the hour selected
+// HELPER: Calculates default start/end times based on the hour selected (jumps opening breaks)
 const getDefaultTimes = (hourStr: string) => {
   const hourNum = parseFloat(hourStr);
   if (isNaN(hourNum)) return { start: '', end: '' };
+
+  const matchedSlot = SHIFT_SLOTS.find((s) => s.hour === Math.floor(hourNum));
+  if (matchedSlot) {
+    const start =
+      matchedSlot.break_start && matchedSlot.start === matchedSlot.break_start
+        ? (matchedSlot.break_end as string)
+        : matchedSlot.start;
+    return { start, end: matchedSlot.end };
+  }
   
   if (hourNum === 9 || hourNum === 9.0) return { start: '08:30', end: '09:00' };
   
@@ -82,42 +128,84 @@ const addMinutesToTime = (time: string, minutes: number) => {
   return `${finalHours.toString().padStart(2, '0')}:${finalMinutes.toString().padStart(2, '0')}`;
 };
 
-// Automatic model timing using Effective UPH
-const recalculateModelTimes = (modelList: ModelEntry[], currentManpower: string | number) => {
+// Automatic model timing using Effective UPH (skips breaks & separates mid-slot splits)
+const recalculateModelTimes = (
+  modelList: ModelEntry[],
+  currentManpower: string | number,
+  hourStr: string
+) => {
   const updated = [...modelList];
+  const matchedSlot = SHIFT_SLOTS.find((s) => s.hour === Math.floor(parseFloat(hourStr)));
 
   for (let index = 0; index < updated.length; index++) {
     const current = updated[index];
 
-    // If manually overridden, use the manual start time. 
-    // Otherwise, calculate it automatically based on the previous model's end time.
-    const startTime = current.manual_start
+    let startTime = current.manual_start
       ? current.start_time || ''
       : index === 0
         ? current.start_time || ''
         : updated[index - 1].end_time || current.start_time || '';
 
+    // 1. If startTime lands inside a break (e.g. Model 1 ended at 15:10), jump Model 2 to 15:25
+    if (!current.manual_start && startTime && matchedSlot?.break_start && matchedSlot?.break_end) {
+      const sM = timeToMins(startTime);
+      const bsM = timeToMins(matchedSlot.break_start);
+      const beM = timeToMins(matchedSlot.break_end);
+      if (sM >= bsM && sM < beM) {
+        startTime = matchedSlot.break_end;
+      }
+    }
+
+    const effectiveUph = getEffectiveUph(current.uph, current.stages, currentManpower);
+    const targetQty = Number(current.target || 0);
+
+    let endTime = current.end_time || '';
+    let breakSplit = '';
+
+    // 2. Calculate endTime from pure model run time (break is NOT added to run time)
+    if (!current.manual_end && startTime && effectiveUph > 0 && targetQty > 0) {
+      const runMinutes = (targetQty / effectiveUph) * 60;
+      endTime = addMinutesToTime(startTime, runMinutes);
+
+      // 3. Two-separation logic: if model crosses a mid-slot break (e.g. 15:10-15:25)
+      if (matchedSlot?.break_start && matchedSlot?.break_end) {
+        const startM = timeToMins(startTime);
+        const endM = timeToMins(endTime);
+        const breakStartM = timeToMins(matchedSlot.break_start);
+
+        if (startM < breakStartM && endM > breakStartM) {
+          const workBeforeBreak = breakStartM - startM;
+          const remainingWorkAfterBreak = runMinutes - workBeforeBreak;
+          endTime = addMinutesToTime(matchedSlot.break_end, remainingWorkAfterBreak);
+          breakSplit = `${startTime}-${matchedSlot.break_start}  |  ${matchedSlot.break_end}-${endTime}`;
+        }
+      }
+    }
+
     updated[index] = {
       ...current,
       start_time: startTime,
-      // Removed automatic end_time calculation to prevent it from changing automatically
-      end_time: current.end_time || '',
+      end_time: endTime,
+      break_split: breakSplit || undefined,
     };
   }
 
   return updated;
 };
 
-// Gets suggested target based on remaining minutes in the hour
+// Gets suggested target based on remaining working minutes in the hour (after subtracting breaks)
 const getSuggestedTarget = (
   currentIndex: number,
   currentUph: number | null,
   currentStages: number | null,
   mp: string | number,
-  currentModels: ModelEntry[]
+  currentModels: ModelEntry[],
+  hourStr: string
 ) => {
   const effectiveUph = getEffectiveUph(currentUph, currentStages, mp);
   if (effectiveUph <= 0) return '';
+
+  const { workingMinutes } = getSlotBreakInfo(hourStr);
 
   let usedMinutes = 0;
   for (let i = 0; i < currentIndex; i++) {
@@ -128,9 +216,10 @@ const getSuggestedTarget = (
     }
   }
 
-  const remainingMinutes = Math.max(0, 60 - usedMinutes);
-  const suggestedQty = Math.round((remainingMinutes / 60) * effectiveUph);
-  
+  const remainingMinutes = Math.max(0, workingMinutes - usedMinutes);
+  // Use Math.floor so suggested qty never exceeds the remaining working minutes
+  const suggestedQty = Math.floor((remainingMinutes / 60) * effectiveUph);
+
   return suggestedQty > 0 ? suggestedQty.toString() : '';
 };
 
@@ -144,6 +233,7 @@ export default function ProductionForm({
   const today = new Date().toISOString().split('T')[0];
   const currentHour = new Date().getHours();
   const defaultInitialTimes = getDefaultTimes(currentHour.toString());
+  const initialBreakInfo = getSlotBreakInfo(currentHour.toString());
 
   const [date, setDate] = useState(today);
   const [hour, setHour] = useState(currentHour.toString());
@@ -164,7 +254,9 @@ export default function ProductionForm({
   const [remarks, setRemarks] = useState('');
   const [manpower, setManpower] = useState('');
   
-  const [planDt, setPlanDt] = useState('');
+  const [planDt, setPlanDt] = useState(
+    initialBreakInfo.breakMinutes > 0 ? initialBreakInfo.breakMinutes.toString() : ''
+  );
   const [unplanDt, setUnplanDt] = useState('');
   const [defectQty, setDefectQty] = useState('');
 
@@ -182,99 +274,56 @@ export default function ProductionForm({
   const [filteredRemarks, setFilteredRemarks] = useState<string[]>([]);
 
   const REMARK_SUGGESTIONS = [
-  "5S 5 Mins",
-  "Tea Break 15 Mins",
-  "Lunch Break 25 Mins",
-  "1 MP Input Received",
-  "1 MP Input Received 10 Mins",
-  "1 MP Input Received 15 Mins",
-  "2 MP Input Received 10 Mins",
-  "2 MP Input Received 15 Mins",
-  "Material Shortage",
-  "Material Delay",
-  "Material Not Received",
-  "Kitting Delayed",
-  "Machine Breakdown 10 Mins",
-  "Machine Breakdown 20 Mins",
-  "Machine Breakdown 30 Mins",
-  "Power Failure 10 Mins",
-  "Power Failure 20 Mins",
-  "Power Failure 30 Mins",
-  "Quality Issue",
-  "Quality Checking",
-  "QC Passed Sticker Missing",
-  "EOL Missing From FQC",
-  "Address Missing From FQC",
-  "Model Changeover 10 Mins",
-  "Model Changeover 20 Mins",
-  "Meeting 10 Mins",
-  "Meeting 20 Mins",
-  "Training 30 Mins",
-  "FG Support",
-  "THT Support",
-  "Accessories Support",
-  "Panel Support",
-  "FG MP Moved To FG",
-  "Waiting for Material",
-  "Waiting for QC Approval",
-  "SAP Scanning Problem Delayed 5 Mins",
-  "SAP Scanning Problem Delayed 10 Mins",
-  "2 MP Keycover Packing",
-  "2 MP Pallet Movement 10 Mins",
-  "1 MP Pallet Movement 20 Mins",
-  "1 MP Pallet Movement 30 Mins",
+    "5S 5 Mins",
+    "Tea Break 15 Mins",
+    "Lunch Break 25 Mins",
+    "1 MP Input Received",
+    "1 MP Input Received 10 Mins",
+    "1 MP Input Received 15 Mins",
+    "2 MP Input Received 10 Mins",
+    "2 MP Input Received 15 Mins",
+    "Material Shortage",
+    "Material Delay",
+    "Material Not Received",
+    "Kitting Delayed",
+    "Machine Breakdown 10 Mins",
+    "Machine Breakdown 20 Mins",
+    "Machine Breakdown 30 Mins",
+    "Power Failure 10 Mins",
+    "Power Failure 20 Mins",
+    "Power Failure 30 Mins",
+    "Quality Issue",
+    "Quality Checking",
+    "QC Passed Sticker Missing",
+    "EOL Missing From FQC",
+    "Address Missing From FQC",
+    "Model Changeover 10 Mins",
+    "Model Changeover 20 Mins",
+    "Meeting 10 Mins",
+    "Meeting 20 Mins",
+    "Training 30 Mins",
+    "FG Support",
+    "THT Support",
+    "Accessories Support",
+    "Panel Support",
+    "FG MP Moved To FG",
+    "Waiting for Material",
+    "Waiting for QC Approval",
+    "SAP Scanning Problem Delayed 5 Mins",
+    "SAP Scanning Problem Delayed 10 Mins",
+    "2 MP Keycover Packing",
+    "2 MP Pallet Movement 10 Mins",
+    "1 MP Pallet Movement 20 Mins",
+    "1 MP Pallet Movement 30 Mins",
   ];
 
- useEffect(() => {
-  const totalTarget = models.reduce(
-    (sum, item) => sum + (parseInt(item.target || '0', 10) || 0),
-    0
-  );
-  setTargetUnits(totalTarget.toString());
-  }, [models]);
-
   useEffect(() => {
-  calculateRemarkValues();
-  }, [remarks]);
-
-  const calculateRemarkValues = () => {
-  const lines = remarks
-    .split('\n')
-    .map(x => x.trim())
-    .filter(Boolean);
-
-  let planned = 0;
-  let unplanned = 0;
-  let defects = 0;
-
-  lines.forEach(line => {
-    const lower = line.toLowerCase();
-    const mins = Number(line.match(/\d+/)?.[0]) || 0;
-
-    if (
-      lower.includes("tea break") || lower.includes("lunch break") || lower.includes("change over") ||
-      lower.includes("changeover") || lower.includes("meeting") || lower.includes("training")
-    ) {
-      planned += mins;
-    }
-    else if (
-      lower.includes("delay") || lower.includes("machine breakdown") || lower.includes("input delay") ||
-      lower.includes("kitting delay") || lower.includes("material") || lower.includes("power failure") ||
-      lower.includes("waiting")
-    ) {
-      unplanned += mins;
-    }
-
-    if (lower.includes("fault") || lower.includes("damage") || lower.includes("defect")) {
-      const qty = Number(line.match(/\d+/)?.[0]) || 0;
-      defects += qty;
-    }
-  });
-
-  setPlanDt(planned ? planned.toString() : "");
-  setUnplanDt(unplanned ? unplanned.toString() : "");
-  setDefectQty(defects ? defects.toString() : "");
-  };
+    const totalTarget = models.reduce(
+      (sum, item) => sum + (parseInt(item.target || '0', 10) || 0),
+      0
+    );
+    setTargetUnits(totalTarget.toString());
+  }, [models]);
 
   useEffect(() => {
     const initializeForm = async () => {
@@ -292,7 +341,7 @@ export default function ProductionForm({
         setUnplanDt(initialData.unplan_dt?.toString() || '');
         setDefectQty(initialData.defect_qty?.toString() || '');
 
-       if (initialData.item && Array.isArray(initialData.item)) {
+        if (initialData.item && Array.isArray(initialData.item)) {
           const mappedItems = initialData.item.map((item: any) => ({
             model: item.model || '',
             quantity: Number(item.quantity) || 0,
@@ -302,8 +351,8 @@ export default function ProductionForm({
             start_time: item.start_time || '', 
             end_time: item.end_time || '',     
             stages: item.stages || null,
-            manual_start: true, // Prevents auto-calculator from destroying DB records
-            manual_end: true,   // Prevents auto-calculator from destroying DB records
+            manual_start: true,
+            manual_end: true,
           }));
           setModels(mappedItems);
         }
@@ -355,18 +404,18 @@ export default function ProductionForm({
             if (oldEffectiveUph > 0) {
               const oldTargetQty = parseInt(item.target, 10);
               const allocatedMinutes = (oldTargetQty / oldEffectiveUph) * 60;
-              const newTargetQty = Math.round((allocatedMinutes / 60) * newEffectiveUph);
+              const newTargetQty = Math.floor((allocatedMinutes / 60) * newEffectiveUph);
               return { ...item, target: newTargetQty.toString() };
             }
           }
           return item;
         });
-        return recalculateModelTimes(updated, newManpower);
+        return recalculateModelTimes(updated, newManpower, hour);
       });
     }
   };
 
-const onTimeChange = (event: any, selectedTime?: Date) => {
+  const onTimeChange = (event: any, selectedTime?: Date) => {
     if (Platform.OS === 'android') {
       setShowTimePicker(false);
     }
@@ -379,14 +428,58 @@ const onTimeChange = (event: any, selectedTime?: Date) => {
       const formatted = m >= 30 ? `${h}.5` : `${h}`;
       setHour(formatted);
 
+      // Update break time (Plan DT) based on the selected shift hour
+      const { breakMinutes } = getSlotBreakInfo(formatted);
+      if (!initialData) {
+        setPlanDt(breakMinutes > 0 ? breakMinutes.toString() : '');
+      }
+
+      const defaultTimes = getDefaultTimes(formatted);
+
       if (!initialData && models.length === 1 && !models[0].model) {
-        const defaultTimes = getDefaultTimes(formatted);
-        setModels([{ ...models[0], start_time: defaultTimes.start, end_time: defaultTimes.end }]);
+        setModels([
+          {
+            ...models[0],
+            start_time: defaultTimes.start,
+            end_time: defaultTimes.end,
+            break_split: undefined,
+            manual_start: false,
+            manual_end: false,
+          },
+        ]);
+      } else if (!initialData) {
+        setModels((currentModels) => {
+          const updated = currentModels.map((item, i) => ({
+            ...item,
+            start_time: i === 0 ? defaultTimes.start : item.start_time,
+            end_time: defaultTimes.end,
+            break_split: undefined,
+            manual_start: false,
+            manual_end: false,
+          }));
+
+          for (let i = 0; i < updated.length; i++) {
+            if (updated[i].uph) {
+              updated[i] = {
+                ...updated[i],
+                target: getSuggestedTarget(
+                  i,
+                  updated[i].uph || null,
+                  updated[i].stages || null,
+                  manpower || '1',
+                  updated,
+                  formatted
+                ),
+              };
+            }
+          }
+          return recalculateModelTimes(updated, manpower || '1', formatted);
+        });
       }
     }
   };
 
-const onModelTimeChange = (event: any, selectedTime?: Date) => {
+  const onModelTimeChange = (event: any, selectedTime?: Date) => {
     if (Platform.OS === 'android') {
       setModelTimePickerState(null);
     }
@@ -403,18 +496,17 @@ const onModelTimeChange = (event: any, selectedTime?: Date) => {
       newModels[currentState.index] = {
         ...newModels[currentState.index],
         [currentState.field]: formattedTime,
-        // Mark this specific field as manually overridden so it doesn't get erased
         ...(currentState.field === 'start_time' ? { manual_start: true } : { manual_end: true })
       };
       
-      setModels(recalculateModelTimes(newModels, manpower));
+      setModels(recalculateModelTimes(newModels, manpower, hour));
     }
   };
 
-    const wholeMinutes = (minutes: number): number => {
-  if (!Number.isFinite(minutes)) return 0;
-  return Math.round(minutes);
-};
+  const wholeMinutes = (minutes: number): number => {
+    if (!Number.isFinite(minutes)) return 0;
+    return Math.round(minutes);
+  };
 
 const getModelFinishTime = (
   target: string | undefined,
@@ -426,88 +518,80 @@ const getModelFinishTime = (
 
   if (targetQty <= 0 || effectiveUph <= 0) return '';
 
-  // Calculate exact minutes, then SKIP decimal digits
-  // Example: 12.9 -> 12
-  const totalMinutes = wholeMinutes(
-    (targetQty / effectiveUph) * 60
-  );
+  let totalMinutes = wholeMinutes((targetQty / effectiveUph) * 60);
+
+  // Snap to slot workingMinutes if this is the max whole-unit target for the slot
+  const { workingMinutes } = getSlotBreakInfo(hour);
+  const maxSlotQty = Math.floor((workingMinutes / 60) * effectiveUph);
+  if (models.length === 1 && targetQty === maxSlotQty && totalMinutes === workingMinutes - 1) {
+    totalMinutes = workingMinutes;
+  }
 
   if (totalMinutes < 60) {
     return `${totalMinutes} min`;
   }
 
-  const hrs = Math.round(totalMinutes / 60);
+  const hrs = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
 
-  return mins === 0
-    ? `${hrs} hr`
-    : `${hrs} hr ${mins} min`;
+  return mins === 0 ? `${hrs} hr` : `${hrs} hr ${mins} min`;
 };
-
-  const getTotalEstimatedTargetTime = () => {
+const getTotalEstimatedTargetTime = () => {
   const totalExactMinutes = models.reduce((sum, item) => {
     const target = Number(item.target || 0);
-    const effectiveUph = getEffectiveUph(
-      item.uph,
-      item.stages,
-      manpower
-    );
-
+    const effectiveUph = getEffectiveUph(item.uph, item.stages, manpower);
     if (target > 0 && effectiveUph > 0) {
-      return sum + ((target / effectiveUph) * 60);
+      return sum + (target / effectiveUph) * 60;
     }
-
     return sum;
   }, 0);
 
   if (totalExactMinutes <= 0) return '';
 
-  // SKIP decimal digits instead of rounding
-  const totalMinutes = wholeMinutes(totalExactMinutes);
+  let totalMinutes = wholeMinutes(totalExactMinutes);
+
+  // Snap to slot workingMinutes if total is 1 min short due to whole-unit flooring
+  const { workingMinutes } = getSlotBreakInfo(hour);
+  if (totalMinutes === workingMinutes - 1) {
+    totalMinutes = workingMinutes;
+  }
 
   if (totalMinutes < 60) {
     return `${totalMinutes} min`;
   }
 
-  const hrs = Math.round(totalMinutes / 60);
+  const hrs = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
 
-  return mins === 0
-    ? `${hrs} hr`
-    : `${hrs} hr ${mins} min`;
+  return mins === 0 ? `${hrs} hr` : `${hrs} hr ${mins} min`;
 };
 
   const getTotalActualEstimatedTime = () => {
-  const totalExactMinutes = models.reduce((sum, item) => {
-    const effectiveUph = getEffectiveUph(
-      item.uph,
-      item.stages,
-      manpower
-    );
+    const totalExactMinutes = models.reduce((sum, item) => {
+      const effectiveUph = getEffectiveUph(item.uph, item.stages, manpower);
 
-    if (effectiveUph <= 0 || item.quantity <= 0) {
-      return sum;
+      if (effectiveUph <= 0 || item.quantity <= 0) {
+        return sum;
+      }
+
+      return sum + ((item.quantity / effectiveUph) * 60);
+    }, 0);
+
+    if (totalExactMinutes <= 0) return '0 min';
+
+    const totalMinutes = wholeMinutes(totalExactMinutes);
+
+    if (totalMinutes < 60) {
+      return `${totalMinutes} min`;
     }
 
-    return sum + ((item.quantity / effectiveUph) * 60);
-  }, 0);
+    const hrs = Math.round(totalMinutes / 60);
+    const mins = totalMinutes % 60;
 
-  if (totalExactMinutes <= 0) return '0 min';
-
-  // SKIP decimal digits instead of rounding
-  const totalMinutes = wholeMinutes(totalExactMinutes);
-
-  if (totalMinutes < 60) {
-    return `${totalMinutes} min`;
-  }
-
-  const hrs = Math.round(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-
-  return mins === 0
-    ? `${hrs} hr`
-    : `${hrs} hr ${mins} min`;
-};
+    return mins === 0
+      ? `${hrs} hr`
+      : `${hrs} hr ${mins} min`;
+  };
 
   const handleSubmit = async () => {
     const hourNum = parseFloat(hour);
@@ -555,14 +639,14 @@ const getModelFinishTime = (
           const effectiveUph = getEffectiveUph(uph, stages, manpowerNum);
 
           const targetEstimatedMinutes =
-  effectiveUph > 0 && targetQty > 0
-    ? Math.round((targetQty / effectiveUph) * 60)
-    : null;
+            effectiveUph > 0 && targetQty > 0
+              ? Math.round((targetQty / effectiveUph) * 60)
+              : null;
 
-const actualEstimatedMinutes =
-  effectiveUph > 0 && quantity > 0
-    ? Math.round((quantity / effectiveUph) * 60)
-    : null; 
+          const actualEstimatedMinutes =
+            effectiveUph > 0 && quantity > 0
+              ? Math.round((quantity / effectiveUph) * 60)
+              : null; 
 
           return {
             model,
@@ -594,11 +678,12 @@ const actualEstimatedMinutes =
     setDate(today);
     setHour(currentHour.toString());
     const defTimes = getDefaultTimes(currentHour.toString());
+    const defBreak = getSlotBreakInfo(currentHour.toString());
     setModels([{ model: '', quantity: 0, part_number: '', uph: null, target: '', start_time: defTimes.start, end_time: defTimes.end, stages: null }]);
     setTargetUnits('');
     setRemarks('');
     setManpower('');
-    setPlanDt('');
+    setPlanDt(defBreak.breakMinutes > 0 ? defBreak.breakMinutes.toString() : '');
     setUnplanDt('');
     setDefectQty('');
     if (initialData) {
@@ -617,7 +702,6 @@ const actualEstimatedMinutes =
       setShowDatePicker(false);
     }
     
-    // Safety check: use selectedDate, or fallback if the API passes date first
     const actualDate = selectedDate || (event instanceof Date ? event : null);
 
     if (actualDate) {
@@ -625,7 +709,7 @@ const actualEstimatedMinutes =
     }
   };
 
-const fetchUphForPartNumber = async (partNumber: string, index: number) => {
+  const fetchUphForPartNumber = async (partNumber: string, index: number) => {
     const trimmedPartNumber = partNumber?.trim();
     if (!trimmedPartNumber) {
       return;
@@ -681,18 +765,14 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
         }
       }
 
-      // REMOVED: setManpower(...) auto-fetch override here
-
       setModels((currentModels) => {
         const updated = [...currentModels];
         const stagesCount = fetchedManpower && fetchedManpower > 0 ? fetchedManpower : 1;
-        
-        // MODIFIED: strictly use the form's current manpower state, not the fetched one
         const currentManpower = manpower || "1";
 
         let calcTarget = updated[index].target;
         if (!calcTarget) {
-          calcTarget = getSuggestedTarget(index, uphValue, stagesCount, currentManpower, updated);
+          calcTarget = getSuggestedTarget(index, uphValue, stagesCount, currentManpower, updated, hour);
         }
 
         updated[index] = {
@@ -703,7 +783,7 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
           target: calcTarget,
         };
 
-        return recalculateModelTimes(updated, currentManpower);
+        return recalculateModelTimes(updated, currentManpower, hour);
       });
     } catch (error) {
       console.error('Failed to fetch UPH:', error);
@@ -720,7 +800,6 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
   const getModelTimePickerDate = () => {
     if (!modelTimePickerState) return new Date();
     
-    // Check if there is already a time populated for this field
     const currentVal = models[modelTimePickerState.index]?.[modelTimePickerState.field];
     const date = new Date();
     
@@ -728,7 +807,6 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
       const [h, m] = currentVal.split(':');
       date.setHours(parseInt(h, 10), parseInt(m, 10), 0, 0);
     } else {
-      // Fallback to the main hour you chose at the top of the form
       const h = parseInt(hour.split('.')[0] || '0', 10);
       const m = hour.includes('.5') ? 30 : 0;
       date.setHours(h, m, 0, 0);
@@ -767,34 +845,34 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
             </View>
           </View>
 
-{showDatePicker && (
-  <DateTimePicker 
-    value={new Date(date)} 
-    mode="date" 
-    display="default" 
-    onValueChange={onDateChange}
-    onDismiss={() => setShowDatePicker(false)}
-  />
-)}
+          {showDatePicker && (
+            <DateTimePicker 
+              value={new Date(date)} 
+              mode="date" 
+              display="default" 
+              onValueChange={onDateChange}
+              onDismiss={() => setShowDatePicker(false)}
+            />
+          )}
           {showTimePicker && (
-  <DateTimePicker
-    value={new Date(`1970-01-01T${hour.includes('.5') ? `${hour.split('.')[0]}:30` : `${hour}:00`}`)}
-    mode="time"
-    display="default"
-    onValueChange={onTimeChange}
-    onDismiss={() => setShowTimePicker(false)}
-  />
-)}
+            <DateTimePicker
+              value={new Date(`1970-01-01T${hour.includes('.5') ? `${hour.split('.')[0]}:30` : `${hour}:00`}`)}
+              mode="time"
+              display="default"
+              onValueChange={onTimeChange}
+              onDismiss={() => setShowTimePicker(false)}
+            />
+          )}
 
           {modelTimePickerState && (
-  <DateTimePicker
-    value={getModelTimePickerDate()}
-    mode="time"
-    display="default"
-    onValueChange={onModelTimeChange}
-    onDismiss={() => setModelTimePickerState(null)}
-  />
-)}
+            <DateTimePicker
+              value={getModelTimePickerDate()}
+              mode="time"
+              display="default"
+              onValueChange={onModelTimeChange}
+              onDismiss={() => setModelTimePickerState(null)}
+            />
+          )}
 
           <View style={styles.formGroup}>
             <Text style={styles.label}>UPH | Model | Target | Actual</Text>
@@ -846,78 +924,79 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
                     placeholder="Model name"
                   />
 
-                <View style={styles.targetContainer}>
-                  <TextInput
-                    style={[styles.input, styles.targetInput]}
-                    value={modelItem.target}
-                    onChangeText={(text) => {
-                      const newModels = [...models];
-                      newModels[index] = {
-                        ...newModels[index],
-                        target: text,
-                      };
-                      
-                      for (let i = index + 1; i < newModels.length; i++) {
-                        if (newModels[i].uph) {
-                          newModels[i].target = getSuggestedTarget(
-                            i,
-                            newModels[i].uph,
-                            newModels[i].stages,
-                            manpower,
-                            newModels
-                          );
+                  <View style={styles.targetContainer}>
+                    <TextInput
+                      style={[styles.input, styles.targetInput]}
+                      value={modelItem.target}
+                      onChangeText={(text) => {
+                        const newModels = [...models];
+                        newModels[index] = {
+                          ...newModels[index],
+                          target: text,
+                        };
+                        
+                        for (let i = index + 1; i < newModels.length; i++) {
+                          if (newModels[i].uph) {
+                            newModels[i].target = getSuggestedTarget(
+                              i,
+                              newModels[i].uph || null,
+                              newModels[i].stages || null,
+                              manpower,
+                              newModels,
+                              hour
+                            );
+                          }
                         }
+
+                        setModels(recalculateModelTimes(newModels, manpower, hour));
+                      }}
+                      placeholder="Target"
+                      keyboardType="number-pad"
+                    />
+
+                    {modelItem.target && modelItem.uph ? (
+                      <Text style={styles.finishTimeText}>
+                        {getModelFinishTime(modelItem.target, modelItem.uph, modelItem.stages)}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <View style={styles.quantityContainer}>
+                    <TextInput
+                      style={[styles.input, styles.quantityInput]}
+                      value={
+                        modelItem.quantity !== null &&
+                        modelItem.quantity !== undefined &&
+                        modelItem.quantity !== 0
+                          ? modelItem.quantity.toString()
+                          : ''
                       }
+                      onChangeText={(text) => {
+                        const newModels = [...models];
+                        newModels[index] = {
+                          ...newModels[index],
+                          quantity: parseInt(text) || 0,
+                        };
+                        setModels(recalculateModelTimes(newModels, manpower, hour));
+                      }}
+                      placeholder="Actual"
+                      keyboardType="number-pad"
+                    />
 
-                      setModels(recalculateModelTimes(newModels, manpower));
-                    }}
-                    placeholder="Target"
-                    keyboardType="number-pad"
-                  />
+                    {modelItem.quantity > 0 && modelItem.uph ? (
+                      <Text style={styles.actualTimeText}>
+                        {getModelFinishTime(modelItem.quantity.toString(), modelItem.uph, modelItem.stages)}
+                      </Text>
+                    ) : null}
+                  </View>
 
-                  {modelItem.target && modelItem.uph ? (
-                    <Text style={styles.finishTimeText}>
-                      {getModelFinishTime(modelItem.target, modelItem.uph, modelItem.stages)}
-                    </Text>
-                  ) : null}
-                </View>
-
-                <View style={styles.quantityContainer}>
-                  <TextInput
-                    style={[styles.input, styles.quantityInput]}
-                    value={
-                      modelItem.quantity !== null &&
-                      modelItem.quantity !== undefined &&
-                      modelItem.quantity !== 0
-                        ? modelItem.quantity.toString()
-                        : ''
-                    }
-                    onChangeText={(text) => {
-                      const newModels = [...models];
-                      newModels[index] = {
-                        ...newModels[index],
-                        quantity: parseInt(text) || 0,
-                      };
-                      setModels(recalculateModelTimes(newModels, manpower));
-                    }}
-                    placeholder="Actual"
-                    keyboardType="number-pad"
-                  />
-
-                  {modelItem.quantity > 0 && modelItem.uph ? (
-                    <Text style={styles.actualTimeText}>
-                      {getModelFinishTime(modelItem.quantity.toString(), modelItem.uph, modelItem.stages)}
-                    </Text>
-                  ) : null}
-                </View>
-
-                {models.length > 1 && (
-                  <TouchableOpacity
-                    style={styles.removeButton}
-                    onPress={() => setModels(models.filter((_, i) => i !== index))}
-                  >
-                    <Trash2 size={16} color="#ffffff" />
-                  </TouchableOpacity>
+                  {models.length > 1 && (
+                    <TouchableOpacity
+                      style={styles.removeButton}
+                      onPress={() => setModels(models.filter((_, i) => i !== index))}
+                    >
+                      <Trash2 size={16} color="#ffffff" />
+                    </TouchableOpacity>
                   )}
                 </View>
                 
@@ -935,6 +1014,11 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
                   >
                     <Text style={styles.modelTimeButtonText}>{modelItem.end_time || 'End Time'}</Text>
                   </TouchableOpacity>
+                  {modelItem.break_split ? (
+                    <Text style={{ marginLeft: 8, fontSize: 11, color: '#d97706', fontWeight: '600' }}>
+                      ({modelItem.break_split})
+                    </Text>
+                  ) : null}
                 </View>
 
                 {dropdownVisible && currentModelIndex === index && (
@@ -996,7 +1080,8 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
               <Text style={styles.addButtonText}>Add Model</Text>
             </TouchableOpacity>
           </View>
-         {/* Manpower, Target, Produced Row */}
+
+          {/* Manpower, Target, Produced Row */}
           <View style={styles.row}>
             <View style={styles.formGroupRow}>
               <Text style={styles.label}>Manpower</Text>
@@ -1015,7 +1100,7 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
                   styles.input,
                   {
                     backgroundColor: '#fff',
-                    height: 48, // Normalized height
+                    height: 48,
                     flexDirection: 'row', 
                     justifyContent: 'center',
                     alignItems: 'center', 
@@ -1039,7 +1124,7 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
                   styles.input,
                   {
                     backgroundColor: '#fff',
-                    height: 48, // Normalized height
+                    height: 48,
                     flexDirection: 'row', 
                     justifyContent: 'center',
                     alignItems: 'center',
@@ -1095,14 +1180,12 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
           <View style={styles.formGroup}>
             <Text style={styles.label}>Remarks</Text>
             <View style={{ position: 'relative' }}>
-              {/* MODIFIED TEXTINPUT TO SUPPORT RICH TEXT */}
               <TextInput
                 style={[styles.input, styles.textArea]}
                 multiline
                 numberOfLines={3}
                 placeholder="Enter Remarks or Any Down Time Reason"
                 onChangeText={(text) => {
-                  // Transform 'offline :' to 'Offline :' dynamically
                   const updatedText = text.replace(/offline\s*:/ig, 'Offline :');
                   setRemarks(updatedText);
                   
@@ -1127,7 +1210,6 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
               >
                 <Text>
                   {remarks.split(/(Offline\s*:)/).map((part, index) => {
-                    // Underline and Bold the Heading
                     if (part === 'Offline :') {
                       return (
                         <Text key={index} style={{ textDecorationLine: 'underline', fontWeight: 'bold', color: '#1f1f1f' }}>
@@ -1135,7 +1217,6 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
                         </Text>
                       );
                     }
-                    // Grey out and Italicize anything AFTER the heading
                     if (index > 0) {
                       return (
                         <Text key={index} style={{ color: '#9ca3af', fontStyle: 'italic' }}>
@@ -1143,7 +1224,6 @@ const fetchUphForPartNumber = async (partNumber: string, index: number) => {
                         </Text>
                       );
                     }
-                    // Normal text BEFORE the heading
                     return (
                       <Text key={index} style={{ color: '#1f1f1f' }}>
                         {part}
@@ -1312,6 +1392,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8,
     justifyContent: 'flex-start',
+    flexWrap: 'wrap',
   },
   modelTimeButton: {
     backgroundColor: '#f9fafb',
@@ -1345,17 +1426,6 @@ const styles = StyleSheet.create({
     flex: 2.5,
     marginRight: 6,
     paddingHorizontal: 6,
-  },
-  targetInput: {
-    marginRight: 6,
-    paddingHorizontal: 4,
-    textAlign: 'center',
-  },
-  quantityInput: {
-    flex: .7,
-    marginRight: 6,
-    paddingHorizontal: 4,
-    textAlign: 'center',
   },
   addButton: {
     backgroundColor: '#10b981',
