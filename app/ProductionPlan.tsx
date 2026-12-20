@@ -44,19 +44,19 @@ const MODEL_COLORS = [
 // Fixed Hourly Slots Based on your shift requirements
 // Includes explicit Planned Downtime with break_start and break_end
 const SHIFT_SLOTS = [
-  { hour: 1, start: '08:30', end: '09:00', minutes: 30, plan_dt: 0, remarks: '' },
-  { hour: 2, start: '09:00', end: '10:00', minutes: 60, plan_dt: 0, remarks: '' },
-  { hour: 3, start: '10:00', end: '11:00', minutes: 45, plan_dt: 15, remarks: 'Tea Break 10:30 to 10:45', break_start: '10:30', break_end: '10:45' },
-  { hour: 4, start: '11:00', end: '12:00', minutes: 60, plan_dt: 0, remarks: '' },
-  { hour: 5, start: '12:00', end: '13:00', minutes: 35, plan_dt: 25, remarks: 'Lunch Break 12:30 to 12:55', break_start: '12:30', break_end: '12:55' },
+  { hour: 1, start: '08:30', end: '09:30', minutes: 60, plan_dt: 0, remarks: '' },
+  { hour: 2, start: '09:30', end: '10:30', minutes: 60, plan_dt: 0, remarks: '' },
+  { hour: 3, start: '10:30', end: '11:30', minutes: 45, plan_dt: 15, remarks: 'Tea Break 15 Mins', break_start: '10:30', break_end: '10:45' },
+  { hour: 4, start: '11:30', end: '12:30', minutes: 60, plan_dt: 0, remarks: '' },
+  { hour: 5, start: '12:30', end: '13:00', minutes: 5, plan_dt: 25, remarks: 'Lunch Break 25 Mins', break_start: '12:30', break_end: '12:55' },
   { hour: 6, start: '13:00', end: '14:00', minutes: 60, plan_dt: 0, remarks: '' },
   { hour: 7, start: '14:00', end: '15:00', minutes: 60, plan_dt: 0, remarks: '' },
-  { hour: 8, start: '15:00', end: '16:00', minutes: 45, plan_dt: 15, remarks: 'Tea Break 03:10 to 03:25', break_start: '15:10', break_end: '15:25' },
+  { hour: 8, start: '15:00', end: '16:00', minutes: 45, plan_dt: 15, remarks: 'Tea Break 15 Mins', break_start: '15:10', break_end: '15:25' },
   { hour: 9, start: '16:00', end: '17:00', minutes: 60, plan_dt: 0, remarks: '' },
   { hour: 10, start: '17:00', end: '18:00', minutes: 60, plan_dt: 0, remarks: '' },
-  { hour: 11, start: '18:00', end: '19:00', minutes: 50, plan_dt: 10, remarks: 'Tea Break 06:00 to 06:10', break_start: '18:00', break_end: '18:10' },
+  { hour: 11, start: '18:00', end: '19:00', minutes: 50, plan_dt: 10, remarks: 'Tea Break 10 Mins', break_start: '18:00', break_end: '18:10' },
   { hour: 12, start: '19:00', end: '20:00', minutes: 60, plan_dt: 0, remarks: '' },
-  { hour: 13, start: '20:00', end: '21:00', minutes: 40, plan_dt: 20, remarks: 'Dinner Break 08:00 to 08:20', break_start: '20:00', break_end: '20:20' },
+  { hour: 13, start: '20:00', end: '21:00', minutes: 40, plan_dt: 20, remarks: 'Dinner Break 20 Mins', break_start: '20:00', break_end: '20:20' },
   { hour: 14, start: '21:00', end: '22:00', minutes: 60, plan_dt: 0, remarks: '' },
 ];
 
